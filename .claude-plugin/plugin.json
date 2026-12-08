@@ -1,0 +1,12 @@
+{
+  "name": "leanloop",
+  "version": "0.1.0",
+  "description": "Token-efficient plan → execute → judge loop for Claude Code. Routes each task to the cheapest model and effort that can do it right, and reroutes on failure instead of escalating by default.",
+  "author": {
+    "name": "K-wadi"
+  },
+  "homepage": "https://github.com/K-wadi/leanloop",
+  "repository": "https://github.com/K-wadi/leanloop",
+  "license": "MIT",
+  "keywords": ["orchestration", "subagents", "token-efficiency", "model-routing", "usage-limits"]
+}

@@ -1,0 +1,18 @@
+{
+  "name": "leanloop",
+  "owner": {
+    "name": "K-wadi"
+  },
+  "metadata": {
+    "description": "LeanLoop: a token-efficient orchestrator for Claude Code."
+  },
+  "plugins": [
+    {
+      "name": "leanloop",
+      "description": "Token-efficient plan → execute → judge loop with a model router and four executor subagents.",
+      "source": "./",
+      "category": "productivity",
+      "homepage": "https://github.com/K-wadi/leanloop"
+    }
+  ]
+}

@@ -1,0 +1,425 @@
+diff --git a/src/index.ts b/src/index.ts
+index cb26f39..310ae6b 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -96,10 +96,6 @@ export {
+   requestWithURL,
+   requestWithBaseURL,
+   toRequest,
+-  getRequestHost,
+-  getRequestIP,
+-  getRequestProtocol,
+-  getRequestURL,
+   isMethod,
+   getQuery,
+   getValidatedQuery,
+@@ -109,6 +105,13 @@ export {
+   getValidatedRouterParams,
+ } from "./utils/request.ts";
+ 
++export {
++  getRequestHost,
++  getRequestIP,
++  getRequestProtocol,
++  getRequestURL,
++} from "./utils/request-origin.ts";
++
+ // Response
+ 
+ export {
+diff --git a/src/utils/fingerprint.ts b/src/utils/fingerprint.ts
+index fe821cd..d093868 100644
+--- a/src/utils/fingerprint.ts
++++ b/src/utils/fingerprint.ts
+@@ -1,5 +1,5 @@
+ import type { HTTPEvent } from "../event.ts";
+-import { getRequestIP } from "./request.ts";
++import { getRequestIP } from "./request-origin.ts";
+ 
+ export interface RequestFingerprintOptions {
+   /** @default SHA-256 */
+diff --git a/src/utils/request-origin.ts b/src/utils/request-origin.ts
+new file mode 100644
+index 0000000..107f0ea
+--- /dev/null
++++ b/src/utils/request-origin.ts
+@@ -0,0 +1,178 @@
++import type { H3Event, HTTPEvent } from "../event.ts";
++
++/**
++ * Get the request hostname.
++ *
++ * If `xForwardedHost` is `true`, it will use the `x-forwarded-host` header if it exists.
++ *
++ * If no host header is found, it will return an empty string.
++ *
++ * **Security:** The returned host reflects the client-supplied `Host` (or
++ * `X-Forwarded-Host`) header and can be spoofed. Do not trust it for security
++ * decisions (CSRF/origin checks, cache keys, generating absolute links sent to
++ * other users) unless the `Host` value is pinned or validated upstream (e.g. an
++ * allow-list of expected hosts, or a reverse proxy that overwrites it).
++ *
++ * @example
++ * app.get("/", (event) => {
++ *   const host = getRequestHost(event); // "example.com"
++ * });
++ */
++export function getRequestHost(event: HTTPEvent, opts: { xForwardedHost?: boolean } = {}): string {
++  if (opts.xForwardedHost) {
++    const _header = event.req.headers.get("x-forwarded-host");
++    const xForwardedHost = (_header || "").split(",").shift()?.trim();
++    if (xForwardedHost) {
++      return xForwardedHost;
++    }
++  }
++  return event.req.headers.get("host") || "";
++}
++
++/**
++ * Get the request protocol.
++ *
++ * If `xForwardedProto` is `true`, it will use the `x-forwarded-proto` header if it exists. When the header contains a comma-separated list of protocols, the first entry is used.
++ *
++ * Note: This header is opt-in (default `false`) since it can be spoofed by clients. Only enable it when your application runs behind a trusted reverse proxy or CDN that sets this header. This default was changed to match `getRequestHost` (`xForwardedHost`) and `getRequestIP` (`xForwardedFor`).
++ *
++ * If protocol cannot be determined, it will default to "http".
++ *
++ * @example
++ * app.get("/", (event) => {
++ *   const protocol = getRequestProtocol(event); // "https"
++ * });
++ */
++export function getRequestProtocol(
++  event: HTTPEvent | H3Event,
++  opts: { xForwardedProto?: boolean } = {},
++): "http" | "https" | (string & {}) {
++  if (opts.xForwardedProto) {
++    const _header = event.req.headers.get("x-forwarded-proto");
++    const forwardedProto = (_header || "").split(",")[0].trim();
++    if (forwardedProto === "https") {
++      return "https";
++    }
++    if (forwardedProto === "http") {
++      return "http";
++    }
++  }
++  const url = (event as H3Event).url || new URL(event.req.url);
++  return url.protocol.slice(0, -1);
++}
++
++/**
++ * Generated the full incoming request URL.
++ *
++ * If `xForwardedHost` is `true`, it will use the `x-forwarded-host` header if it exists.
++ *
++ * If `xForwardedProto` is `true`, it will use the `x-forwarded-proto` header if it exists.
++ *
++ * **Security:** The `.origin` and `.host` of the returned URL are derived from the
++ * client-supplied `Host` (or `X-Forwarded-Host`) header and can be spoofed. Do not
++ * trust them for security decisions (CSRF/origin checks, cache keys, generating
++ * absolute links sent to other users) unless the `Host` value is pinned or
++ * validated upstream (e.g. an allow-list of expected hosts, or a reverse proxy
++ * that overwrites it). The `.pathname` and `.search` are not derived from the
++ * spoofable host, but remain untrusted client input — validate or encode them for
++ * their eventual sink (e.g. filesystem lookups, HTML output, downstream queries).
++ *
++ * @example
++ * app.get("/", (event) => {
++ *   const url = getRequestURL(event); // "https://example.com/path"
++ * });
++ */
++export function getRequestURL(
++  event: HTTPEvent | H3Event,
++  opts: { xForwardedHost?: boolean; xForwardedProto?: boolean } = {},
++): URL {
++  const url = new URL((event as H3Event).url || event.req.url);
++  url.protocol = getRequestProtocol(event, opts);
++  if (opts.xForwardedHost) {
++    const host = getRequestHost(event, opts);
++    if (host) {
++      applyForwardedHost(url, host);
++    }
++  }
++  return url;
++}
++
++/**
++ * Try to get the client IP address from the incoming request.
++ *
++ * By default the address comes from `event.req.ip`: the connection peer, or the
++ * client resolved from the forwarded chain when the server is configured to
++ * trust an upstream proxy (e.g. srvx's `trustProxy`).
++ *
++ * If `xForwardedFor` is `true`, the **first** entry of the `x-forwarded-for`
++ * header is returned instead, when the header exists.
++ *
++ * If IP cannot be determined, it will default to `undefined`.
++ *
++ * **Security:** `xForwardedFor` is opt-in because that first entry is client
++ * input. Proxies conventionally *append* to the chain (nginx
++ * `$proxy_add_x_forwarded_for`, most CDNs, and h3's own {@link proxy} util), so
++ * a value sent by the client stays at the left of the chain and is exactly what
++ * this returns — letting any caller choose their own address and defeat IP
++ * allow-lists, rate limiting, geo checks, and audit logs. Enabling it also
++ * *overrides* `event.req.ip`, discarding an address the server already resolved
++ * correctly. Prefer configuring the server to trust your proxy (srvx
++ * `trustProxy` walks the chain from the right, past trusted hops) and leave this
++ * option off; only enable it when an upstream you control always overwrites
++ * `x-forwarded-for` on every request.
++ *
++ * @example
++ * app.get("/", (event) => {
++ *   const ip = getRequestIP(event); // "192.0.2.0"
++ * });
++ */
++export function getRequestIP(
++  event: HTTPEvent,
++  opts: {
++    /**
++     * Return the first entry of the `X-Forwarded-For` HTTP header set by proxies.
++     *
++     * Note: only enable this when an upstream you control *overwrites* the
++     * header. A proxy that appends to it (the common default) leaves a
++     * client-sent value first, making the result spoofable. Prefer a trusted
++     * proxy configured on the server (srvx `trustProxy`) with `event.req.ip`.
++     */
++    xForwardedFor?: boolean;
++  } = {},
++): string | undefined {
++  if (opts.xForwardedFor) {
++    // https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/X-Forwarded-For#syntax
++    const _header = event.req.headers.get("x-forwarded-for");
++    if (_header) {
++      const xForwardedFor = _header.split(",")[0].trim();
++      if (xForwardedFor) {
++        return xForwardedFor;
++      }
++    }
++  }
++
++  return (event.req.context?.clientAddress as string) || event.req.ip || undefined;
++}
++
++// --- internal ---
++
++/**
++ * Apply a client provided `hostname[:port]` to `url`.
++ *
++ * The URL `hostname` and `port` setters silently ignore invalid values, so both
++ * are checked before they are trusted: applying a malformed host as-is would
++ * leave the real authority half rewritten (a bad hostname keeping the real port
++ * or, worse, a spoofed hostname inheriting it).
++ */
++function applyForwardedHost(url: URL, host: string): void {
++  const sep = host.lastIndexOf(":");
++  const hasPort = sep > host.lastIndexOf("]"); // ignore the colons of an [ipv6] host
++  const hostname = hasPort ? host.slice(0, sep) : host;
++  const prevHostname = url.hostname;
++  url.hostname = hostname;
++  if (url.hostname === prevHostname && hostname.toLowerCase() !== prevHostname) {
++    return; // the setter was a no-op: keep the real authority
++  }
++  const port = hasPort ? host.slice(sep + 1) : "";
++  url.port = /^\d{1,5}$/.test(port) && +port < 65_536 ? port : "";
++}
+diff --git a/src/utils/request.ts b/src/utils/request.ts
+index 2aa370e..b41f315 100644
+--- a/src/utils/request.ts
++++ b/src/utils/request.ts
+@@ -422,183 +422,6 @@ export function assertMethod(
+   }
+ }
+ 
+-/**
+- * Get the request hostname.
+- *
+- * If `xForwardedHost` is `true`, it will use the `x-forwarded-host` header if it exists.
+- *
+- * If no host header is found, it will return an empty string.
+- *
+- * **Security:** The returned host reflects the client-supplied `Host` (or
+- * `X-Forwarded-Host`) header and can be spoofed. Do not trust it for security
+- * decisions (CSRF/origin checks, cache keys, generating absolute links sent to
+- * other users) unless the `Host` value is pinned or validated upstream (e.g. an
+- * allow-list of expected hosts, or a reverse proxy that overwrites it).
+- *
+- * @example
+- * app.get("/", (event) => {
+- *   const host = getRequestHost(event); // "example.com"
+- * });
+- */
+-export function getRequestHost(event: HTTPEvent, opts: { xForwardedHost?: boolean } = {}): string {
+-  if (opts.xForwardedHost) {
+-    const _header = event.req.headers.get("x-forwarded-host");
+-    const xForwardedHost = (_header || "").split(",").shift()?.trim();
+-    if (xForwardedHost) {
+-      return xForwardedHost;
+-    }
+-  }
+-  return event.req.headers.get("host") || "";
+-}
+-
+-/**
+- * Get the request protocol.
+- *
+- * If `xForwardedProto` is `true`, it will use the `x-forwarded-proto` header if it exists. When the header contains a comma-separated list of protocols, the first entry is used.
+- *
+- * Note: This header is opt-in (default `false`) since it can be spoofed by clients. Only enable it when your application runs behind a trusted reverse proxy or CDN that sets this header. This default was changed to match `getRequestHost` (`xForwardedHost`) and `getRequestIP` (`xForwardedFor`).
+- *
+- * If protocol cannot be determined, it will default to "http".
+- *
+- * @example
+- * app.get("/", (event) => {
+- *   const protocol = getRequestProtocol(event); // "https"
+- * });
+- */
+-export function getRequestProtocol(
+-  event: HTTPEvent | H3Event,
+-  opts: { xForwardedProto?: boolean } = {},
+-): "http" | "https" | (string & {}) {
+-  if (opts.xForwardedProto) {
+-    const _header = event.req.headers.get("x-forwarded-proto");
+-    const forwardedProto = (_header || "").split(",")[0].trim();
+-    if (forwardedProto === "https") {
+-      return "https";
+-    }
+-    if (forwardedProto === "http") {
+-      return "http";
+-    }
+-  }
+-  const url = (event as H3Event).url || new URL(event.req.url);
+-  return url.protocol.slice(0, -1);
+-}
+-
+-/**
+- * Generated the full incoming request URL.
+- *
+- * If `xForwardedHost` is `true`, it will use the `x-forwarded-host` header if it exists.
+- *
+- * If `xForwardedProto` is `true`, it will use the `x-forwarded-proto` header if it exists.
+- *
+- * **Security:** The `.origin` and `.host` of the returned URL are derived from the
+- * client-supplied `Host` (or `X-Forwarded-Host`) header and can be spoofed. Do not
+- * trust them for security decisions (CSRF/origin checks, cache keys, generating
+- * absolute links sent to other users) unless the `Host` value is pinned or
+- * validated upstream (e.g. an allow-list of expected hosts, or a reverse proxy
+- * that overwrites it). The `.pathname` and `.search` are not derived from the
+- * spoofable host, but remain untrusted client input — validate or encode them for
+- * their eventual sink (e.g. filesystem lookups, HTML output, downstream queries).
+- *
+- * @example
+- * app.get("/", (event) => {
+- *   const url = getRequestURL(event); // "https://example.com/path"
+- * });
+- */
+-export function getRequestURL(
+-  event: HTTPEvent | H3Event,
+-  opts: { xForwardedHost?: boolean; xForwardedProto?: boolean } = {},
+-): URL {
+-  const url = new URL((event as H3Event).url || event.req.url);
+-  url.protocol = getRequestProtocol(event, opts);
+-  if (opts.xForwardedHost) {
+-    const host = getRequestHost(event, opts);
+-    if (host) {
+-      applyForwardedHost(url, host);
+-    }
+-  }
+-  return url;
+-}
+-
+-/**
+- * Try to get the client IP address from the incoming request.
+- *
+- * By default the address comes from `event.req.ip`: the connection peer, or the
+- * client resolved from the forwarded chain when the server is configured to
+- * trust an upstream proxy (e.g. srvx's `trustProxy`).
+- *
+- * If `xForwardedFor` is `true`, the **first** entry of the `x-forwarded-for`
+- * header is returned instead, when the header exists.
+- *
+- * If IP cannot be determined, it will default to `undefined`.
+- *
+- * **Security:** `xForwardedFor` is opt-in because that first entry is client
+- * input. Proxies conventionally *append* to the chain (nginx
+- * `$proxy_add_x_forwarded_for`, most CDNs, and h3's own {@link proxy} util), so
+- * a value sent by the client stays at the left of the chain and is exactly what
+- * this returns — letting any caller choose their own address and defeat IP
+- * allow-lists, rate limiting, geo checks, and audit logs. Enabling it also
+- * *overrides* `event.req.ip`, discarding an address the server already resolved
+- * correctly. Prefer configuring the server to trust your proxy (srvx
+- * `trustProxy` walks the chain from the right, past trusted hops) and leave this
+- * option off; only enable it when an upstream you control always overwrites
+- * `x-forwarded-for` on every request.
+- *
+- * @example
+- * app.get("/", (event) => {
+- *   const ip = getRequestIP(event); // "192.0.2.0"
+- * });
+- */
+-export function getRequestIP(
+-  event: HTTPEvent,
+-  opts: {
+-    /**
+-     * Return the first entry of the `X-Forwarded-For` HTTP header set by proxies.
+-     *
+-     * Note: only enable this when an upstream you control *overwrites* the
+-     * header. A proxy that appends to it (the common default) leaves a
+-     * client-sent value first, making the result spoofable. Prefer a trusted
+-     * proxy configured on the server (srvx `trustProxy`) with `event.req.ip`.
+-     */
+-    xForwardedFor?: boolean;
+-  } = {},
+-): string | undefined {
+-  if (opts.xForwardedFor) {
+-    // https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/X-Forwarded-For#syntax
+-    const _header = event.req.headers.get("x-forwarded-for");
+-    if (_header) {
+-      const xForwardedFor = _header.split(",")[0].trim();
+-      if (xForwardedFor) {
+-        return xForwardedFor;
+-      }
+-    }
+-  }
+-
+-  return (event.req.context?.clientAddress as string) || event.req.ip || undefined;
+-}
+-
+-// --- internal ---
+-
+-/**
+- * Apply a client provided `hostname[:port]` to `url`.
+- *
+- * The URL `hostname` and `port` setters silently ignore invalid values, so both
+- * are checked before they are trusted: applying a malformed host as-is would
+- * leave the real authority half rewritten (a bad hostname keeping the real port
+- * or, worse, a spoofed hostname inheriting it).
+- */
+-function applyForwardedHost(url: URL, host: string): void {
+-  const sep = host.lastIndexOf(":");
+-  const hasPort = sep > host.lastIndexOf("]"); // ignore the colons of an [ipv6] host
+-  const hostname = hasPort ? host.slice(0, sep) : host;
+-  const prevHostname = url.hostname;
+-  url.hostname = hostname;
+-  if (url.hostname === prevHostname && hostname.toLowerCase() !== prevHostname) {
+-    return; // the setter was a no-op: keep the real authority
+-  }
+-  const port = hasPort ? host.slice(sep + 1) : "";
+-  url.port = /^\d{1,5}$/.test(port) && +port < 65_536 ? port : "";
+-}
+-
+ /**
+  * Authority for a URL synthesized from a relative path and a `host` header.
+  *
+diff --git a/test/unit/event.test.ts b/test/unit/event.test.ts
+index c0e4d91..77ab2ed 100644
+--- a/test/unit/event.test.ts
++++ b/test/unit/event.test.ts
+@@ -1,7 +1,7 @@
+ import { describe, it, expect } from "vitest";
+ import { FastURL } from "srvx";
+ import { H3Event } from "../../src/event.ts";
+-import { getRequestIP } from "../../src/utils/request.ts";
++import { getRequestIP } from "../../src/utils/request-origin.ts";
+ import {
+   canonicalPathname,
+   decodePathname,

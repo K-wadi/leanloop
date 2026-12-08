@@ -1,0 +1,16 @@
+diff --git a/src/utils/internal/query.ts b/src/utils/internal/query.ts
+index 8fd9b9d..36b22dd 100644
+--- a/src/utils/internal/query.ts
++++ b/src/utils/internal/query.ts
+@@ -109,9 +109,9 @@ export function parseQuery(input: string): Record<string, string | string[]> {
+       }
+       case 43 /* + */: {
+         if (equalityIndex > startingIndex) {
+-          keyHasPlus = true;
+-        } else {
+           valueHasPlus = true;
++        } else {
++          keyHasPlus = true;
+         }
+         break;
+       }

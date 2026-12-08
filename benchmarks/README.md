@@ -9,7 +9,7 @@ The task list, grading rules and analysis below are fixed before any run. They c
 - [`h3js/h3`](https://github.com/h3js/h3), tag `v2.0.8`, commit `f0e17808ac2439b6434bb10609a961067f4d555b`. MIT license. About 90 source files in `src/`, vitest tests.
 - Chosen for multiple modules (enough code for exploration and routing to matter), fast single-runtime tests, a permissive license, and moderate popularity (less likely to be memorized than larger projects).
 - h3 ships its own `CLAUDE.md` and `AGENTS.md`. They stay in place for both setups.
-- Test command for grading: `pnpm vitest --run` (lint, typecheck and coverage are excluded).
+- Toolchain: Node 24 and pnpm 12.3.4 (h3's pinned versions), dependencies installed with `pnpm install --frozen-lockfile`. The full suite (3,112 tests) runs in about 5 seconds.
 
 ## Setups
 
@@ -37,19 +37,24 @@ Four tasks, one per type. Each is written so the answer can't be recalled from t
 | # | Type | Shape |
 |---|---|---|
 | 1 | Rename | Rename an internal utility used in 5+ files |
-| 2 | Bug fix | Fix a planted bug that makes one existing test fail |
+| 2 | Bug fix | Fix a planted bug that makes existing tests fail. The failing tests are in a different area from the root cause |
 | 3 | Feature | Add a small, specified behavior to one utility |
 | 4 | Refactor | Split one module into two without changing behavior |
 
-Exact task text, the planted-bug patch and the hidden tests live in `benchmarks/tasks/`. They are not inside the test project, so the agent can't see them.
+Each task folder in `benchmarks/tasks/` holds `prompt.md` (the exact task text), `hidden.test.ts`, an optional `check.sh` (static check), an optional `setup.patch` (the planted bug) and `reference.patch` (a known-good solution used to validate the grader). None of these are inside the test project, so the agent can't see them.
+
+- `prepare.sh <task> <fixture> <workdir>` makes the fresh copy for one run, applies `setup.patch`, and starts a new single-commit git history so the setup can't be read from `git log`.
+- `grade.sh <task> <workdir>` prints one JSON line with the grading result.
 
 ## Grading
 
 Graded on the outcome, not on how the agent got there.
 
 - **Must start passing:** hidden tests for the task. They check public behavior, so any valid solution passes.
-- **Must keep passing:** the full existing test suite.
-- A run is correct only if both hold. Rename and refactor tasks also check that the old name or old module is gone.
+- **Must keep passing:** the full existing test suite, and the type check (`tsc --noEmit`).
+- **Static check** where the task needs one: the old name is gone (rename), no existing test file changed (bug fix), the functions moved out of the old module (refactor).
+- A run is correct only if all of these hold.
+- Grader validation: every task's `reference.patch` grades correct, and every untouched starting point grades incorrect.
 
 ## Runs and order
 

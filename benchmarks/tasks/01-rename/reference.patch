@@ -1,0 +1,241 @@
+diff --git a/src/event.ts b/src/event.ts
+index ea6c248..88704ab 100644
+--- a/src/event.ts
++++ b/src/event.ts
+@@ -3,7 +3,7 @@ import type { H3EventContext } from "./types/context.ts";
+ 
+ import { EmptyObject } from "./utils/internal/obj.ts";
+ import {
+-  canonicalPathname,
++  decodeUnreservedEscapes,
+   decodePathname,
+   isNonCanonicalPathname,
+ } from "./utils/internal/path.ts";
+@@ -115,7 +115,7 @@ export class H3Event<
+         // parser resolves any dot segment the decode revealed, so setting
+         // `pathname` on a second parse of `req.url` would only pay for it twice.
+         url = new FastURL(
+-          `${url.protocol}//${url.host}${canonicalPathname(pathname)}${url.search}`,
++          `${url.protocol}//${url.host}${decodeUnreservedEscapes(pathname)}${url.search}`,
+         );
+       }
+     }
+diff --git a/src/rules/internal/scope.ts b/src/rules/internal/scope.ts
+index 4e27d2b..9fa837d 100644
+--- a/src/rules/internal/scope.ts
++++ b/src/rules/internal/scope.ts
+@@ -22,7 +22,7 @@ export function canonicalPath(pathname: string): string {
+  * boundary stays defined in exactly one place).
+  *
+  * h3's pathname decodes only the *needless* escapes — those whose character
+- * survives WHATWG path serialization (see `canonicalPathname`), so `/%40admin`
++ * survives WHATWG path serialization (see `decodeUnreservedEscapes`), so `/%40admin`
+  * is already served as `/@admin`. What it still carries encoded is everything
+  * the serializer would re-add (`%20`, non-ASCII, `%22 %3C %3E %5E %60 %7B %7D`),
+  * the C0 controls, and `%25` at any nesting depth. A rule pattern is written
+diff --git a/src/rules/match.ts b/src/rules/match.ts
+index 27d6b48..14fc13a 100644
+--- a/src/rules/match.ts
++++ b/src/rules/match.ts
+@@ -478,7 +478,7 @@ export function memoizeRouteRulesMatcher(
+  * - **An escape h3 serves opaque** — one the URL serializer would re-add (`%20`,
+  *   non-ASCII, `%22 %3C %3E %5E %60 %7B %7D`), a C0 control, or `%25` at any
+  *   nesting depth (`%2540`). h3's pathname decodes only the *needless* escapes
+- *   (`canonicalPathname`, so `/%40admin` already arrives as `/@admin`), while a
++ *   (`decodeUnreservedEscapes`, so `/%40admin` already arrives as `/@admin`), while a
+  *   rule pattern is written with the character itself (`/a b/**`). Without the
+  *   {@link decodedPath} reading, `/a%20b/...` walks past that gate and a proxied
+  *   backend — or any consumer that decodes — serves it as `/a b/...`.
+diff --git a/src/utils/internal/path.ts b/src/utils/internal/path.ts
+index 9863ebf..ed51e3c 100644
+--- a/src/utils/internal/path.ts
++++ b/src/utils/internal/path.ts
+@@ -165,7 +165,7 @@ export function isNonCanonicalPathname(pathname: string): boolean {
+  * decoding a needless escape introduces no new segment boundary that could
+  * reveal one. Re-parsing the result as a URL re-runs that resolution anyway.
+  */
+-export function canonicalPathname(pathname: string): string {
++export function decodeUnreservedEscapes(pathname: string): string {
+   return pathname.replace(NEEDLESS_ESCAPE_RE_G, (m) =>
+     String.fromCharCode(Number.parseInt(m.slice(1), 16)),
+   );
+@@ -203,7 +203,7 @@ const ROUTE_ENCODE_RE = /[\u0000-\u0020"#<>\u0060]|[^\u0000-\u007E]/gu;
+  * Rejects absolute URLs; everything else is treated as a pathname: a leading
+  * slash is added if missing, characters the URL serializer would percent-encode
+  * are encoded (minus rou3 syntax, see {@link ROUTE_ENCODE_RE}), needless escapes
+- * are decoded by {@link canonicalPathname}, and `.`/`..` segments are resolved
++ * are decoded by {@link decodeUnreservedEscapes}, and `.`/`..` segments are resolved
+  * the way the URL parser resolves them in a request path. Idempotent.
+  */
+ export function normalizeRoute(route: string): string {
+@@ -216,7 +216,7 @@ export function normalizeRoute(route: string): string {
+   // `encodeURIComponent` ignores `replace`'s extra arguments. It throws on a
+   // lone surrogate, which is then reported as an invalid route rather than
+   // silently substituted.
+-  route = canonicalPathname(route.replace(ROUTE_ENCODE_RE, encodeURIComponent as () => string));
++  route = decodeUnreservedEscapes(route.replace(ROUTE_ENCODE_RE, encodeURIComponent as () => string));
+   // A `.`/`..` segment is one the URL parser would have resolved away in a
+   // request path, so a pattern carrying one could never be reached.
+   return route.includes("/.") ? resolveDotSegments(route) : route;
+@@ -307,7 +307,7 @@ export interface DecodePreservingSeparatorsOptions {
+  *
+  * `%25`-nested forms (`%252f`, ...) are held back at every depth by default,
+  * which is what a second decode would otherwise unwrap
+- * (see {@link DecodePreservingSeparatorsOptions.nested}). {@link canonicalPathname}
++ * (see {@link DecodePreservingSeparatorsOptions.nested}). {@link decodeUnreservedEscapes}
+  * never decodes `%25` either — and can itself *produce* a nested form, turning
+  * `%25%32%66` into `%252f`.
+  *
+diff --git a/test/rules/encoding.test.ts b/test/rules/encoding.test.ts
+index 81fde67..82a14fd 100644
+--- a/test/rules/encoding.test.ts
++++ b/test/rules/encoding.test.ts
+@@ -15,7 +15,7 @@ import { decodeRoutePattern } from "../../src/rules/internal/key.ts";
+ import { decodedPath, isPathInScope } from "../../src/rules/internal/scope.ts";
+ import { prepareRuleTarget } from "../../src/rules/handlers/_utils.ts";
+ import type { RuleTargetResolver } from "../../src/rules/handlers/_utils.ts";
+-import { canonicalPathname, normalizeRoute } from "../../src/utils/internal/path.ts";
++import { decodeUnreservedEscapes, normalizeRoute } from "../../src/utils/internal/path.ts";
+ import { findAllRoutes } from "rou3";
+ import { compileFindRouteRules } from "../../src/rules/compiler.ts";
+ import { ruleHandlers } from "../../src/rules/handlers/index.ts";
+@@ -87,7 +87,7 @@ function allModes(
+ const MATCHED = { to: "/elsewhere", status: 307 } as const;
+ 
+ // Escapes h3 *still serves opaque*: those the URL serializer would re-add, so
+-// `canonicalPathname` leaves them alone (`src/utils/internal/path.ts`). These are
++// `decodeUnreservedEscapes` leaves them alone (`src/utils/internal/path.ts`). These are
+ // the ones the matcher's decoded reading has to carry on its own — they reach it
+ // encoded even through a real request, so they gate end to end.
+ const OPAQUE_ENCODABLE: Array<[raw: string, encoded: string]> = [
+@@ -243,7 +243,7 @@ describe("encoded reserved characters cannot dodge a rule", () => {
+ 
+ describe("decodeRoutePattern", () => {
+   it("normalizes a key exactly like a route", () => {
+-    // Needless escapes decode (as `canonicalPathname` does for routes and
++    // Needless escapes decode (as `decodeUnreservedEscapes` does for routes and
+     // requests), raw text the URL serializer would encode is encoded, and every
+     // other escape stays exactly as written — as the route keeps it.
+     expect(decodeRoutePattern("/%40admin/**")).toBe("/@admin/**");
+@@ -267,7 +267,7 @@ describe("decodeRoutePattern", () => {
+ 
+   it("resolves an escaped rou3 metacharacter exactly as h3 resolves it in a route", () => {
+     // h3 canonicalizes a route pattern and every request path through the same
+-    // `canonicalPathname` pass, so an escaped metacharacter *becomes* that
++    // `decodeUnreservedEscapes` pass, so an escaped metacharacter *becomes* that
+     // metacharacter (`H3.route`). A rule key has to agree: holding `%3A` back
+     // would leave the pattern matching only `/%3Aid`, a spelling no request can
+     // carry anymore, so the rule would silently never fire.
+@@ -275,7 +275,7 @@ describe("decodeRoutePattern", () => {
+     expect(decodeRoutePattern("/f/%2A%2A")).toBe("/f/**");
+     expect(decodeRoutePattern("/%28a%29")).toBe("/(a)");
+     for (const pattern of ["/%3Aid/**", "/f/%2A%2A", "/%28a%29", "/a%2F%3Ab", "/%40admin/**"]) {
+-      expect(decodeRoutePattern(pattern)).toBe(canonicalPathname(pattern));
++      expect(decodeRoutePattern(pattern)).toBe(decodeUnreservedEscapes(pattern));
+     }
+   });
+ 
+@@ -293,7 +293,7 @@ describe("decodeRoutePattern", () => {
+   });
+ 
+   it("never decodes an escape into rou3 syntax (the original `%7B` bug)", () => {
+-    // `canonicalPathname` leaves these encoded in a route, so `app.get` matches
++    // `decodeUnreservedEscapes` leaves these encoded in a route, so `app.get` matches
+     // them literally — decoding one in the rule key would turn it into a group
+     // (`{q}`), an optional / quantifier (`?`), a regex anchor or negation (`^`),
+     // or a character rou3 rejects (tab, LF, CR, U+FFFD-U+FFFF).
+@@ -327,7 +327,7 @@ describe("decodeRoutePattern", () => {
+     ]) {
+       expect(decodeRoutePattern(key), key).toBe(key);
+     }
+-    // Needless escapes still decode everywhere, as `canonicalPathname` does.
++    // Needless escapes still decode everywhere, as `decodeUnreservedEscapes` does.
+     expect(decodeRoutePattern("/:id(%40)")).toBe("/:id(@)");
+   });
+ 
+diff --git a/test/unit/event.test.ts b/test/unit/event.test.ts
+index c0e4d91..437dbeb 100644
+--- a/test/unit/event.test.ts
++++ b/test/unit/event.test.ts
+@@ -3,7 +3,7 @@ import { FastURL } from "srvx";
+ import { H3Event } from "../../src/event.ts";
+ import { getRequestIP } from "../../src/utils/request.ts";
+ import {
+-  canonicalPathname,
++  decodeUnreservedEscapes,
+   decodePathname,
+   isNonCanonicalPathname,
+ } from "../../src/utils/internal/path.ts";
+@@ -97,11 +97,11 @@ describe("H3Event context reference", () => {
+   });
+ });
+ 
+-describe("canonicalPathname", () => {
++describe("decodeUnreservedEscapes", () => {
+   it("decodes unreserved escapes", () => {
+-    expect(canonicalPathname("/api/%61dmin")).toBe("/api/admin");
+-    expect(canonicalPathname("/a%2Eb")).toBe("/a.b");
+-    expect(canonicalPathname("/%7Euser/%2Dx/%5Fy/%30")).toBe("/~user/-x/_y/0");
++    expect(decodeUnreservedEscapes("/api/%61dmin")).toBe("/api/admin");
++    expect(decodeUnreservedEscapes("/a%2Eb")).toBe("/a.b");
++    expect(decodeUnreservedEscapes("/%7Euser/%2Dx/%5Fy/%30")).toBe("/~user/-x/_y/0");
+   });
+ 
+   // Dot segments are resolved by the URL parser (every `%2e` spelling, per the
+@@ -111,7 +111,7 @@ describe("canonicalPathname", () => {
+     for (const spelling of ["/a/%2e%2e/b", "/a/%2E%2E/b", "/a/.%2e/b", "/a/../b"]) {
+       expect(new URL(spelling, "http://h").pathname).toBe("/b");
+     }
+-    expect(canonicalPathname("/a/%2e%2ex/b")).toBe("/a/..x/b"); // not a dot segment
++    expect(decodeUnreservedEscapes("/a/%2e%2ex/b")).toBe("/a/..x/b"); // not a dot segment
+   });
+ 
+   it("leaves every other escape byte-for-byte", () => {
+@@ -127,7 +127,7 @@ describe("canonicalPathname", () => {
+       "/a%60b",
+       "/a%22b",
+     ]) {
+-      expect(canonicalPathname(input)).toBe(input);
++      expect(decodeUnreservedEscapes(input)).toBe(input);
+       expect(isNonCanonicalPathname(input)).toBe(false);
+     }
+   });
+@@ -146,21 +146,21 @@ describe("canonicalPathname", () => {
+         escape,
+         decoded: expected,
+       });
+-      expect(canonicalPathname(`/x${escape}y`)).toBe(expected ? `/x${char}y` : `/x${escape}y`);
++      expect(decodeUnreservedEscapes(`/x${escape}y`)).toBe(expected ? `/x${char}y` : `/x${escape}y`);
+     }
+   });
+ 
+   it("is idempotent, so a redirect to it cannot loop", () => {
+     for (const input of ["/api/%61dmin", "/a/%2e%2e/b", "/a%2541", "/caf%C3%A9", "/plain"]) {
+-      const once = canonicalPathname(input);
+-      expect(canonicalPathname(once)).toBe(once);
++      const once = decodeUnreservedEscapes(input);
++      expect(decodeUnreservedEscapes(once)).toBe(once);
+       expect(isNonCanonicalPathname(once)).toBe(false);
+     }
+   });
+ 
+   it("flags exactly the pathnames it would change", () => {
+     for (const input of ["/api/%61dmin", "/a%2Eb", "/a%2Fb", "/a%20b", "/plain", "/a%2541"]) {
+-      expect(isNonCanonicalPathname(input)).toBe(canonicalPathname(input) !== input);
++      expect(isNonCanonicalPathname(input)).toBe(decodeUnreservedEscapes(input) !== input);
+     }
+   });
+ });
+diff --git a/test/unit/route-normalize.test.ts b/test/unit/route-normalize.test.ts
+index 9613937..98e14b0 100644
+--- a/test/unit/route-normalize.test.ts
++++ b/test/unit/route-normalize.test.ts
+@@ -6,7 +6,7 @@ import { removeRoute } from "../../src/utils/route.ts";
+ import { normalizeRoute } from "../../src/utils/path.ts";
+ 
+ // `on()` used to normalize a route pattern with `new URL(route, "http://_")`
+-// while `use(route, mw)` normalized it with `canonicalPathname` alone. The two
++// while `use(route, mw)` normalized it with `decodeUnreservedEscapes` alone. The two
+ // disagreed on every pattern the URL serializer touches, so a guard registered
+ // with the *same source string* as the route it guards could match nothing
+ // while the route stayed reachable — guards failing open. Both now share

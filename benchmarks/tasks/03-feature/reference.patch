@@ -1,0 +1,19 @@
+diff --git a/src/utils/timing.ts b/src/utils/timing.ts
+index ea6b7c4..b0fdf7c 100644
+--- a/src/utils/timing.ts
++++ b/src/utils/timing.ts
+@@ -56,12 +56,13 @@ export async function withServerTiming<T>(
+   event: H3Event,
+   name: string,
+   fn: () => T | Promise<T>,
++  opts?: { desc?: string },
+ ): Promise<T> {
+   const start = performance.now();
+   try {
+     return await fn();
+   } finally {
+-    setServerTiming(event, name, { dur: performance.now() - start });
++    setServerTiming(event, name, { desc: opts?.desc, dur: performance.now() - start });
+   }
+ }
+ 

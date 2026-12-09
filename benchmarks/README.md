@@ -4,6 +4,12 @@ Goal: measure whether LeanLoop lowers the cost of Claude Code sessions compared 
 
 The task list, grading rules and analysis below are fixed before any run. They change only with a dated note in this file.
 
+## Changes
+
+- **2026-12-09, after the first pilot (not counted in results):** the sandbox blocked local ports, so a third of the test suite failed inside it and every run spent turns working around it. Agents also guessed different test commands. Fixes: local ports allowed in the sandbox; one identical line added to every prompt naming the test and type-check commands; the full step-by-step log is now recorded. LeanLoop itself is unchanged.
+- **2026-12-09, after the second pilot (not counted in results):** inside the sandbox, pnpm treated the copied dependencies as stale and tried to reinstall them over the network, and one run copied files from another run's folder. Fixes: a `pnpm` shim that runs installed binaries and `package.json` scripts directly and skips install commands; each run's folder is deleted after grading, and its code changes are kept as `<id>.diff`. LeanLoop itself is unchanged.
+- **2026-12-09, after the third pilot (not counted in results):** a graded run failed on a 5-second timeout in a test file the task doesn't touch; replaying its saved changes passed the full suite 3 of 3 times. Rule added: if the full suite fails, it is rerun once, and the run counts as correct if the rerun passes. Such runs are marked `suite_retried`. LeanLoop itself is unchanged.
+
 ## Test project
 
 - [`h3js/h3`](https://github.com/h3js/h3), tag `v2.0.8`, commit `f0e17808ac2439b6434bb10609a961067f4d555b`. MIT license. About 90 source files in `src/`, vitest tests.
@@ -29,6 +35,11 @@ Every run:
 - Runs headless: `claude -p --output-format json --no-session-persistence --strict-mcp-config`.
 - Uses a separate, empty config folder (`CLAUDE_CONFIG_DIR`). No user `CLAUDE.md`, hooks, skills, commands, agents or other plugins.
 - Has a spending cap (`--max-budget-usd`). Hitting the cap counts as a failed run.
+- Runs shell commands inside Claude Code's sandbox (writes limited to the work folder, no internet, local ports allowed so the test servers can start), so no permission prompts are needed. File tools and subagents are allowed outright. Both setups get the same settings.
+- Uses a `pnpm` shim that runs the installed binaries and `package.json` scripts directly and skips install commands, since dependencies are already installed and there is no network.
+- Is deleted after grading, so later runs can't read it. The agent's code changes are kept as `<id>.diff`.
+
+`run.sh <task> <A|B> <run-id> <fixture> <out-dir>` does all of the above for one run, grades it, and writes `<id>.stream.jsonl` (the full step-by-step log from `--output-format stream-json --verbose`), `<id>.session.json` (the final result event) and `<id>.meta.json` (grade, version, settings). `summarize.py <out-dir>` builds the tables.
 
 ## Tasks
 
@@ -51,7 +62,7 @@ Each task folder in `benchmarks/tasks/` holds `prompt.md` (the exact task text),
 Graded on the outcome, not on how the agent got there.
 
 - **Must start passing:** hidden tests for the task. They check public behavior, so any valid solution passes.
-- **Must keep passing:** the full existing test suite, and the type check (`tsc --noEmit`).
+- **Must keep passing:** the full existing test suite (rerun once if it fails, see Changes), and the type check (`tsc --noEmit`).
 - **Static check** where the task needs one: the old name is gone (rename), no existing test file changed (bug fix), the functions moved out of the old module (refactor).
 - A run is correct only if all of these hold.
 - Grader validation: every task's `reference.patch` grades correct, and every untouched starting point grades incorrect.

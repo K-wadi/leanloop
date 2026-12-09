@@ -5,3 +5,5 @@ Add an optional fourth parameter to `withServerTiming`: an options object `{ des
 - Behavior without the new parameter must not change.
 
 Add tests for the new behavior. Make sure the full test suite and the type check pass.
+
+Dependencies are installed and there is no network access. Run tests with `pnpm vitest --run` and the type check with `pnpm typecheck`.
